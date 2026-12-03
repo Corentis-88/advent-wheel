@@ -132,7 +132,7 @@ function pool(rows) {
   const taken = new Set(rows.map(row => row.id));
   return form.names.map((_,i) => i).filter(i => !taken.has(i));
 }
-const selectedToday = () => historyRows.find(row => row.date === day);
+const selectedToday = () => historyRows.at(-1)?.date === day ? historyRows.at(-1) : null;
 function setDrawTitle() {
   const title = byId("title");
   const em = document.createElement("em"); em.textContent = "Wheel";
@@ -146,78 +146,34 @@ function show(idsOverride) {
   rotation = current ? -shown.indexOf(current.id) * TAU / shown.length : 0;
   paint(rotation);
   wheel.setAttribute("aria-label", current ? "Wheel pointing to " + form.names[current.id] : "Wheel with " + ids.length + " names");
-  byId("history").disabled = false;
-  byId("spin").disabled = !current && remaining.length === 0;
+  byId("spin").disabled = false;
   if (current) {
     byId("title").textContent = form.names[current.id]; byId("title").className = "winner";
     byId("lead").textContent = "It’s your turn to open today’s advent calendar!";
-    byId("spinLabel").textContent = "View draw history";
-    byId("spin").querySelector("use").setAttribute("href","#i-history");
   } else {
     setDrawTitle();
     byId("lead").textContent = remaining.length ? "Who’s opening the advent calendar this morning?" : "Everyone has had a turn opening the advent calendar.";
-    byId("spinLabel").textContent = remaining.length ? "Spin the wheel" : "All names drawn";
-    byId("spin").querySelector("use").setAttribute("href","#i-spin");
   }
+  byId("spinLabel").textContent = remaining.length ? "Spin the wheel" : "Spin a new round";
   byId("count").textContent = remaining.length + (remaining.length === 1 ? " name" : " names") + " left in the draw";
 }
 
-function dialog(title) {
-  byId("dialogTitle").textContent = title;
-  const d = byId("details"); d.setAttribute("aria-labelledby","dialogTitle");
-  byId("dialogContent").replaceChildren();
-  if (!d.open) d.showModal();
-  return byId("dialogContent");
-}
-function addText(parent, message) { const p = document.createElement("p"); p.textContent=message; parent.append(p); }
-function addButton(parent,label,style,onClick) {
-  const b=document.createElement("button"); b.textContent=label; b.className=style;
-  b.addEventListener("click",onClick); parent.append(b); return b;
-}
-function showHistory() {
-  if (inMotion) return;
-  sync(); show();
-  const box = dialog("Draw history");
-  if (!historyRows.length) { addText(box,"Your first calendar opener will appear here after you spin."); return; }
-  const list=document.createElement("ol");
-  for (const row of [...historyRows].reverse()) {
-    const li=document.createElement("li"), date=document.createElement("time"), name=document.createElement("strong");
-    date.dateTime=row.date; date.textContent=new Intl.DateTimeFormat("en-GB",{day:"numeric",month:"short"}).format(new Date(row.date+"T12:00:00Z"));
-    name.textContent=form.names[row.id]; li.append(date,name); list.append(li);
-  }
-  box.append(list);
-  if (selectedToday() && pool(historyRows).length) {
-    const buttons=document.createElement("div"); buttons.className="dialog-buttons"; box.append(buttons);
-    addButton(buttons,"Redraw today’s name","tool",confirmRedraw);
-  }
-}
-function confirmRedraw() {
-  const prev = selectedToday();
-  if (!prev) return showHistory();
-  const box=dialog("Draw another name?");
-  addText(box,form.names[prev.id]+" will go back into the draw for another morning.");
-  const buttons=document.createElement("div"); buttons.className="dialog-buttons"; box.append(buttons);
-  addButton(buttons,"Keep this draw","tool",()=>byId("details").close());
-  addButton(buttons,"Redraw","primary",()=>{byId("details").close(); startDraw(prev);});
-}
-
-async function startDraw(replace) {
+async function startDraw() {
   if (locked || inMotion) return;
   locked = true;
   let chosen, ids;
   function choose() {
     sync();
-    const existing = selectedToday();
-    if (replace ? !existing || existing.date !== replace.date || existing.id !== replace.id : existing) return;
-    ids = pool(historyRows);
-    if (!ids.length) return;
+    const available = pool(historyRows);
+    const rows = available.length ? historyRows : [];
+    ids = available.length ? available : pool(rows);
     chosen = ids[randomIndex(ids.length)];
-    saveHistory([...historyRows.filter(r => r !== existing),{date:day,id:chosen}]);
+    saveHistory([...rows, {date:day, id:chosen}]);
   }
   try {
     if (navigator.locks) await navigator.locks.request("advent-draw/"+form.label,choose); else choose();
     if (chosen === undefined) { show(); return; }
-    inMotion = true; byId("history").disabled=true; byId("spin").disabled=true;
+    inMotion = true; byId("spin").disabled=true;
     setDrawTitle(); byId("lead").textContent="Who’s opening the advent calendar this morning?";
     byId("spinLabel").textContent="Spinning…"; byId("spin").querySelector("use").setAttribute("href","#i-spin");
     byId("count").textContent=""; makeFace(ids);
@@ -240,27 +196,8 @@ async function startDraw(replace) {
 function refresh() {
   if (!form || locked || inMotion) return;
   sync(); show();
-  if (byId("details").open) showHistory();
 }
-byId("spin").addEventListener("click",()=>{
-  if (locked || inMotion) return;
-  sync(); if (selectedToday()) showHistory(); else startDraw();
-});
-byId("history").addEventListener("click",showHistory);
-byId("close").addEventListener("click",()=>byId("details").close());
-byId("details").addEventListener("click",e=>{ if(e.target===byId("details") && e.offsetX>=0 && e.offsetY>=0) {
-  const r=byId("details").getBoundingClientRect();
-  if (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom) byId("details").close();
-}});
-const full = byId("fullscreen");
-full.hidden = !document.fullscreenEnabled;
-full.addEventListener("click",async()=>{
-  try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); }
-  catch { warn("Full screen is unavailable in this browser window."); }
-});
-document.addEventListener("fullscreenchange",()=>{
-  const label=document.fullscreenElement ? "Exit full screen" : "Enter full screen"; full.title=label; full.setAttribute("aria-label",label);
-});
+byId("spin").addEventListener("click",startDraw);
 window.addEventListener("storage",e=>{if (e.key===storageKey || e.key===null) refresh();});
 document.addEventListener("visibilitychange",()=>{if (!document.hidden) refresh();});
 window.addEventListener("hashchange",()=>location.reload());
