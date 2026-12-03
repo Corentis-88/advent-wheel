@@ -112,7 +112,7 @@ async function loadForms() {
   if (!location.hash) return [{label:"Festive demo", names:examples, demo:true}];
   const key = new URLSearchParams(location.hash.slice(1)).get("k");
   if (!key || !/^[A-Za-z0-9_-]{43}$/.test(key)) throw Error("Invalid form link");
-  const response = await fetch("form.json?v=2");
+  const response = await fetch("form.json?v=3");
   if (!response.ok) throw Error("Form unavailable");
   const file = await response.json();
   const secret = await crypto.subtle.importKey("raw",decode(key),"AES-GCM",false,["decrypt"]);
