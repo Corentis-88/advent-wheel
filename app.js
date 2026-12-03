@@ -221,13 +221,11 @@ async function spinAndLand() {
   wheel.setAttribute("aria-label","Wheel spinning");
   makeFace(ids);
   paint(startAngle);
-  let elapsed = 0, lastFrame;
+  const started = performance.now();
   await new Promise(resolve => {
-    function frame(now) {
-      // Count displayed frames so a suspended tab cannot skip straight to the reveal.
-      if (lastFrame !== undefined) elapsed += Math.min(now - lastFrame, 80);
-      lastFrame = now;
-      const progress = Math.min(elapsed / duration, 1);
+    function frame() {
+      // Keep the same spin duration on displays with a low or irregular frame rate.
+      const progress = Math.min((performance.now() - started) / duration, 1);
       rotation = startAngle + travel * spinDistance(progress);
       paint(rotation);
       if (tiltPointer) {
@@ -235,10 +233,10 @@ async function spinAndLand() {
         const bend = Math.max(0, 1 - phase / .18, (phase - .7) / .3);
         pointer.style.transform = "rotate(" + (-16 * bend) + "deg)";
       }
-      if (progress < 1) requestAnimationFrame(frame);
+      if (progress < 1) setTimeout(frame, 1000 / 60);
       else resolve();
     }
-    requestAnimationFrame(frame);
+    frame();
   });
   const landed = ids[wrap(Math.round(-rotation / slice), ids.length)];
   saveHistory([...previous,{date:day,id:landed}]);
