@@ -16,11 +16,14 @@ const examples = ["Holly", "Comet", "Robin", "Dasher", "Ivy", "Rudolph", "Noel",
 const calendar = new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/London", year:"numeric", month:"2-digit", day:"2-digit"});
 const dateLabel = new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/London", weekday:"long", day:"numeric", month:"long"});
 const today = () => calendar.format(new Date()).split("/").reverse().join("-");
-let form, storageKey, day, historyRows = [], rotation = 0, inMotion = false, locked = false;
+let form, storageKey, day, historyRows = [], rotation = 0, locked = false;
 let storageWorks = true;
 let forms = [];
 const tabHistory = new Map();
 const chooseGroup = byId("group");
+const pointer = byId("pointer");
+const wrap = (value, period) => ((value % period) + period) % period;
+const pegCount = n => n * Math.ceil(12 / n);
 
 function star(c, x, y, r, colour) {
   c.beginPath();
@@ -59,9 +62,20 @@ function makeFace(ids) {
     ink.fillText(form.names[id], 0, 0, 172);
     ink.restore();
   });
+  const pegs = pegCount(n);
+  for (let i = 0; i < pegs; i++) {
+    const angle = i * TAU / pegs + arc / 2 - Math.PI / 2;
+    ink.save();
+    ink.translate(263 * Math.cos(angle),263 * Math.sin(angle));
+    circle(ink,3.7,"#80633d");
+    ink.translate(-.6,-.9);
+    circle(ink,2.7,"#ffe2a2");
+    ink.restore();
+  }
 }
 
-function paint(angle) {
+function drawRim() {
+  const ctx = byId("rim").getContext("2d");
   ctx.setTransform(2, 0, 0, 2, 600, 600);
   ctx.clearRect(-300, -300, 600, 600);
   const brass = ctx.createLinearGradient(-190,-260,160,260);
@@ -75,6 +89,11 @@ function paint(angle) {
     ctx.restore();
   }
   circle(ctx,272,brass); circle(ctx,268,"#f9e3b3");
+}
+
+function paint(angle) {
+  ctx.setTransform(2,0,0,2,600,600);
+  ctx.clearRect(-300,-300,600,600);
   ctx.save(); ctx.rotate(angle); ctx.drawImage(face,-300,-300,600,600); ctx.restore();
 }
 
@@ -175,47 +194,74 @@ function show(idsOverride) {
   byId("count").textContent = remaining.length + (remaining.length === 1 ? " name" : " names") + " left in the draw";
 }
 
-async function startDraw() {
-  if (locked || inMotion) return;
-  locked = true;
-  chooseGroup.disabled = true;
-  let chosen, ids;
-  function choose() {
-    sync();
-    const available = pool(historyRows);
-    const rows = available.length ? historyRows : [];
-    ids = available.length ? available : pool(rows);
-    chosen = ids[randomIndex(ids.length)];
-    saveHistory([...rows, {date:day, id:chosen}]);
-  }
-  try {
-    if (navigator.locks) await navigator.locks.request("advent-draw/"+form.label,choose); else choose();
-    inMotion = true; byId("spin").disabled=true;
-    setDrawTitle(); byId("lead").textContent=drawQuestion();
-    byId("spinLabel").textContent="Spinning…"; byId("spin").querySelector("use").setAttribute("href","#i-spin");
-    byId("count").textContent=""; makeFace(ids);
-    const target = (TAU - ids.indexOf(chosen) * TAU / ids.length) % TAU;
-    paint(rotation);
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      const extra = ((target - rotation) % TAU + TAU) % TAU;
-      const travel = (12 + randomIndex(5)) * TAU + extra;
-      const turn = fraction => "rotate(" + travel * fraction + "rad)";
-      // Match speeds where the initial push meets the fast run and the final coast.
-      const animation = wheel.animate([
-        {transform:turn(0),    offset:0,    easing:"cubic-bezier(.3333,0,.6667,.3333)"},
-        {transform:turn(.10),  offset:.10,  easing:"linear"},
-        {transform:turn(.54),  offset:.32,  easing:"cubic-bezier(.25,.73913,.65,1)"},
-        {transform:turn(1),    offset:1}
-      ], {duration:8800 + randomIndex(1001), fill:"forwards"});
-      await animation.finished;
-      animation.cancel();
+// Integrate a short push, steady running speed and a long frictional coast.
+function spinDistance(t) {
+  const push = .08, release = .22, coast = 1 - release;
+  const total = push / 2 + (release - push) + coast / 3;
+  if (t < push) return t * t / (2 * push * total);
+  if (t < release) return (t - push / 2) / total;
+  return 1 - coast / (3 * total) * Math.pow((1 - t) / coast, 3);
+}
+
+async function spinAndLand() {
+  sync();
+  const previous = pool(historyRows).length ? historyRows : [];
+  const ids = pool(previous);
+  const slice = TAU / ids.length;
+  const destination = -randomIndex(ids.length) * slice;
+  const startAngle = rotation;
+  const travel = (12 + randomIndex(5)) * TAU + wrap(destination - startAngle, TAU);
+  const duration = 10000 + randomIndex(1001);
+  const pegSpacing = TAU / pegCount(ids.length);
+  const tiltPointer = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  setDrawTitle();
+  byId("lead").textContent = drawQuestion();
+  byId("count").textContent = "";
+  wheel.setAttribute("aria-label","Wheel spinning");
+  makeFace(ids);
+  paint(startAngle);
+  let elapsed = 0, lastFrame;
+  await new Promise(resolve => {
+    function frame(now) {
+      // Count displayed frames so a suspended tab cannot skip straight to the reveal.
+      if (lastFrame !== undefined) elapsed += Math.min(now - lastFrame, 80);
+      lastFrame = now;
+      const progress = Math.min(elapsed / duration, 1);
+      rotation = startAngle + travel * spinDistance(progress);
+      paint(rotation);
+      if (tiltPointer) {
+        const phase = wrap((rotation + slice / 2) / pegSpacing, 1);
+        const bend = Math.max(0, 1 - phase / .18, (phase - .7) / .3);
+        pointer.style.transform = "rotate(" + (-16 * bend) + "deg)";
+      }
+      if (progress < 1) requestAnimationFrame(frame);
+      else resolve();
     }
-    sync(); show(selectedToday()?.id === chosen ? ids : undefined);
-  } finally { inMotion=false; locked=false; chooseGroup.disabled=false; }
+    requestAnimationFrame(frame);
+  });
+  const landed = ids[wrap(Math.round(-rotation / slice), ids.length)];
+  saveHistory([...previous,{date:day,id:landed}]);
+  show(ids);
+}
+
+async function startDraw() {
+  if (locked) return;
+  locked = true;
+  chooseGroup.disabled = byId("spin").disabled = true;
+  byId("spinLabel").textContent = "Spinning…";
+  try {
+    if (navigator.locks) await navigator.locks.request("advent-draw/"+form.label, spinAndLand);
+    else await spinAndLand();
+  } finally {
+    pointer.style.transform = "";
+    locked = false;
+    chooseGroup.disabled = byId("spin").disabled = false;
+  }
 }
 
 function refresh() {
-  if (!form || locked || inMotion) return;
+  if (!form || locked) return;
   sync(); show();
 }
 byId("spin").addEventListener("click",startDraw);
@@ -229,6 +275,7 @@ window.addEventListener("hashchange",()=>location.reload());
 setInterval(()=>{ if (day && today()!==day) refresh(); },15000);
 
 (async()=>{
+  drawRim();
   try {
     forms=await loadForms();
     form=forms[0]; byId("formLabel").textContent=form.label;
