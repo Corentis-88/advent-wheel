@@ -18,6 +18,9 @@ const dateLabel = new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/London", we
 const today = () => calendar.format(new Date()).split("/").reverse().join("-");
 let form, storageKey, day, historyRows = [], rotation = 0, inMotion = false, locked = false;
 let storageWorks = true;
+let forms = [];
+const tabHistory = new Map();
+const chooseGroup = byId("group");
 
 function star(c, x, y, r, colour) {
   c.beginPath();
@@ -86,18 +89,29 @@ function decode(s) {
   return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")), char => char.charCodeAt(0));
 }
 
-async function loadForm() {
-  if (!location.hash) return {label:"Festive demo", names:examples, demo:true};
+async function loadForms() {
+  if (!location.hash) return [{label:"Festive demo", names:examples, demo:true}];
   const key = new URLSearchParams(location.hash.slice(1)).get("k");
   if (!key || !/^[A-Za-z0-9_-]{43}$/.test(key)) throw Error("Invalid form link");
-  const response = await fetch("form.json");
+  const response = await fetch("form.json?v=2");
   if (!response.ok) throw Error("Form unavailable");
   const file = await response.json();
   const secret = await crypto.subtle.importKey("raw",decode(key),"AES-GCM",false,["decrypt"]);
   const clear = await crypto.subtle.decrypt({name:"AES-GCM",iv:decode(file.iv)},secret,decode(file.data));
   const data = JSON.parse(new TextDecoder().decode(clear));
-  if (!Array.isArray(data.names) || !data.names.length || data.names.some(name => typeof name !== "string" || !name.trim())) throw Error("Invalid form");
-  return {label:data.form, names:data.names, demo:false};
+  const groups = [{label:data.form, names:data.names}, ...(data.lessons || [])];
+  return groups.map((group,index) => {
+    if (!group.label || !Array.isArray(group.names) || !group.names.length || group.names.some(name => typeof name !== "string" || !name.trim())) throw Error("Invalid roster");
+    const totals = new Map(), seen = new Map();
+    for (const name of group.names) totals.set(name,(totals.get(name) || 0) + 1);
+    const names = group.names.map(name => {
+      if (totals.get(name) === 1) return name;
+      const ordinal = (seen.get(name) || 0) + 1;
+      seen.set(name,ordinal);
+      return name + " (" + ordinal + ")";
+    });
+    return {label:group.label, names, lesson:index > 0};
+  });
 }
 
 function warn(message) { byId("warning").textContent = message; byId("warning").hidden = false; }
@@ -108,6 +122,7 @@ function readHistory() {
     const rows = raw === null ? [] : JSON.parse(raw);
     if (!Array.isArray(rows) || rows.some(r => !r || !Number.isInteger(r.id) || r.id<0 || r.id>=form.names.length || !/^\d{4}-\d{2}-\d{2}$/.test(r.date))) throw Error("history");
     historyRows = rows;
+    tabHistory.set(storageKey,rows);
   } catch {
     storageWorks = false;
     warn("This browser can only keep the draw history in this tab. Leave it open to keep your place.");
@@ -115,6 +130,7 @@ function readHistory() {
 }
 function saveHistory(rows) {
   historyRows = rows;
+  tabHistory.set(storageKey,rows);
   if (!storageWorks) return;
   try { localStorage.setItem(storageKey,JSON.stringify(rows)); }
   catch { storageWorks = false; warn("This browser can only keep the draw history in this tab. Leave it open to keep your place."); }
@@ -122,7 +138,7 @@ function saveHistory(rows) {
 function sync() {
   const current = today();
   const key = "advent-wheel-v1/" + (form.demo ? "demo" : form.label) + "/" + current.slice(0,4);
-  if (storageKey !== key) historyRows = [];
+  if (storageKey !== key) historyRows = tabHistory.get(key) || [];
   day = current; storageKey = key;
   readHistory();
   byId("day").dateTime = day;
@@ -133,6 +149,7 @@ function pool(rows) {
   return form.names.map((_,i) => i).filter(i => !taken.has(i));
 }
 const selectedToday = () => historyRows.at(-1)?.date === day ? historyRows.at(-1) : null;
+const drawQuestion = () => form.lesson ? "Who’s opening the advent calendar this lesson?" : "Who’s opening the advent calendar this morning?";
 function setDrawTitle() {
   const title = byId("title");
   const em = document.createElement("em"); em.textContent = "Wheel";
@@ -152,7 +169,7 @@ function show(idsOverride) {
     byId("lead").textContent = "It’s your turn to open today’s advent calendar!";
   } else {
     setDrawTitle();
-    byId("lead").textContent = remaining.length ? "Who’s opening the advent calendar this morning?" : "Everyone has had a turn opening the advent calendar.";
+    byId("lead").textContent = remaining.length ? drawQuestion() : "Everyone has had a turn opening the advent calendar.";
   }
   byId("spinLabel").textContent = remaining.length ? "Spin the wheel" : "Spin a new round";
   byId("count").textContent = remaining.length + (remaining.length === 1 ? " name" : " names") + " left in the draw";
@@ -161,6 +178,7 @@ function show(idsOverride) {
 async function startDraw() {
   if (locked || inMotion) return;
   locked = true;
+  chooseGroup.disabled = true;
   let chosen, ids;
   function choose() {
     sync();
@@ -172,25 +190,28 @@ async function startDraw() {
   }
   try {
     if (navigator.locks) await navigator.locks.request("advent-draw/"+form.label,choose); else choose();
-    if (chosen === undefined) { show(); return; }
     inMotion = true; byId("spin").disabled=true;
-    setDrawTitle(); byId("lead").textContent="Who’s opening the advent calendar this morning?";
+    setDrawTitle(); byId("lead").textContent=drawQuestion();
     byId("spinLabel").textContent="Spinning…"; byId("spin").querySelector("use").setAttribute("href","#i-spin");
     byId("count").textContent=""; makeFace(ids);
     const target = (TAU - ids.indexOf(chosen) * TAU / ids.length) % TAU;
-    const finish = TAU * 5 + target;
-    const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 3900;
-    const start = performance.now();
-    await new Promise(resolve => {
-      function frame(now) {
-        const progress=duration ? Math.min(1,(now-start)/duration) : 1;
-        paint(finish*(1-Math.pow(1-progress,3.5)));
-        if (progress<1) requestAnimationFrame(frame); else resolve();
-      }
-      requestAnimationFrame(frame);
-    });
+    paint(rotation);
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const extra = ((target - rotation) % TAU + TAU) % TAU;
+      const travel = (12 + randomIndex(5)) * TAU + extra;
+      const turn = fraction => "rotate(" + travel * fraction + "rad)";
+      // Match speeds where the initial push meets the fast run and the final coast.
+      const animation = wheel.animate([
+        {transform:turn(0),    offset:0,    easing:"cubic-bezier(.3333,0,.6667,.3333)"},
+        {transform:turn(.10),  offset:.10,  easing:"linear"},
+        {transform:turn(.54),  offset:.32,  easing:"cubic-bezier(.25,.73913,.65,1)"},
+        {transform:turn(1),    offset:1}
+      ], {duration:8800 + randomIndex(1001), fill:"forwards"});
+      await animation.finished;
+      animation.cancel();
+    }
     sync(); show(selectedToday()?.id === chosen ? ids : undefined);
-  } finally { inMotion=false; locked=false; }
+  } finally { inMotion=false; locked=false; chooseGroup.disabled=false; }
 }
 
 function refresh() {
@@ -198,6 +219,10 @@ function refresh() {
   sync(); show();
 }
 byId("spin").addEventListener("click",startDraw);
+chooseGroup.addEventListener("change",()=>{
+  form = forms[chooseGroup.selectedIndex];
+  sync(); show();
+});
 window.addEventListener("storage",e=>{if (e.key===storageKey || e.key===null) refresh();});
 document.addEventListener("visibilitychange",()=>{if (!document.hidden) refresh();});
 window.addEventListener("hashchange",()=>location.reload());
@@ -205,7 +230,12 @@ setInterval(()=>{ if (day && today()!==day) refresh(); },15000);
 
 (async()=>{
   try {
-    form=await loadForm(); byId("formLabel").textContent=form.label;
+    forms=await loadForms();
+    form=forms[0]; byId("formLabel").textContent=form.label;
+    if (forms.length > 1) {
+      for (const group of forms) chooseGroup.add(new Option(group.label,group.label));
+      byId("formLabel").hidden=true; byId("chooser").hidden=false;
+    }
     if (form.demo) {
       byId("hint").hidden=false; byId("hint").textContent="Open the form link in your email to draw a pupil’s name.";
     }
